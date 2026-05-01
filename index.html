@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Natuur ショップカード</title>
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Natuur">
+  <meta name="theme-color" content="#5a4035">
+
+  <!-- Firebase SDK 不要 — fetch() で REST API を直接使用 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Yu Gothic', sans-serif;
+      background: #f0f0f0;
+      display: flex; justify-content: center; align-items: flex-start; min-height: 100vh;
+    }
+    .frame {
+      width: 100%; max-width: 390px; min-height: 100vh;
+      background: #fff; display: flex; flex-direction: column;
+    }
+    .scroll { flex: 1; overflow-y: auto; }
+
+    /* ── ローディング ── */
+    .loading-overlay {
+      position: fixed; inset: 0; background: #fff;
+      display: flex; align-items: center; justify-content: center;
+      flex-direction: column; gap: 12px; z-index: 999;
+      transition: opacity .4s;
+    }
+    .loading-overlay.hidden { opacity: 0; pointer-events: none; }
+    .loading-overlay .spinner {
+      width: 36px; height: 36px; border: 3px solid #e0d8d4;
+      border-top-color: #5a4035; border-radius: 50%;
+      animation: spin .8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .loading-overlay p { font-size: 13px; color: #888; }
+
+    /* ── カード ── */
+    .card {
+      background: #5a4035; margin: 14px; border-radius: 16px;
+      padding: 20px; color: #fff;
+    }
+    .c-logo { text-align: center; margin-bottom: 8px; }
+    .c-circle {
+      display: inline-flex; align-items: center; justify-content: center;
+      background: #fff; border-radius: 50%; width: 52px; height: 52px;
+      font-size: 11px; font-weight: 700; color: #5a4035; letter-spacing: -.5px;
+    }
+    .c-name { text-align: center; font-size: 18px; font-weight: 700; margin-bottom: 2px; }
+    .c-sub  { text-align: center; font-size: 11px; color: rgba(255,255,255,.7); margin-bottom: 14px; }
+
+    .tok-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+    .tok-badge { background: #e8b04b; color: #fff; font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 12px; }
+    .tok-cnt   { font-size: 12px; color: rgba(255,255,255,.85); }
+
+    .stamps { display: flex; flex-wrap: wrap; gap: 10px; }
+    .stamp {
+      width: 52px; height: 52px; border-radius: 50%;
+      background: rgba(255,255,255,.15); border: 2px dashed rgba(255,255,255,.4);
+      display: flex; align-items: center; justify-content: center; font-size: 22px;
+    }
+    .stamp.on  { background: rgba(255,255,255,.25); border: 2px solid rgba(255,255,255,.6); }
+    .stamp.on::after { content: "🌿"; }
+    .stamp.star{ background: rgba(232,176,75,.3); border: 2px solid #e8b04b; }
+    .stamp.star::after { content: "⭐"; }
+    @keyframes pop { 0%{transform:scale(0);opacity:0} 60%{transform:scale(1.3)} 100%{transform:scale(1);opacity:1} }
+    .stamp.new { animation: pop .4s ease; }
+
+    .s-count { text-align: center; font-size: 12px; color: rgba(255,255,255,.8); margin-top: 8px; }
+
+    /* ── 達成リンク ── */
+    .ach {
+      margin: 0 14px; border: 1px solid #e0e0e0; border-radius: 10px;
+      padding: 13px 16px; display: flex; align-items: center; justify-content: space-between;
+      font-size: 13px; color: #333; cursor: pointer;
+    }
+    .ach span:last-child { color: #aaa; }
+
+    /* ── タブ ── */
+    .tabs { display: flex; border-bottom: 1px solid #e0e0e0; margin-top: 16px; }
+    .tab {
+      flex: 1; text-align: center; padding: 12px 0;
+      font-size: 14px; color: #999; cursor: pointer;
+      border-bottom: 2px solid transparent; position: relative;
+    }
+    .tab.on { color: #333; font-weight: 600; border-bottom: 2px solid #333; }
+    .badge {
+      display: inline-block; background: #e53935; color: #fff;
+      font-size: 10px; font-weight: 700; min-width: 16px; height: 16px;
+      border-radius: 8px; line-height: 16px; padding: 0 4px; margin-left: 4px;
+    }
+    .pane { display: none; }
+    .pane.on { display: block; }
+
+    /* ── 未獲得 ── */
+    .r-item {
+      display: flex; align-items: center; padding: 16px 14px; gap: 14px;
+      border-bottom: 1px solid #f0f0f0; opacity: .5;
+    }
+    .r-item.open { opacity: 1; }
+    .r-ico {
+      width: 64px; height: 52px; background: #f0ebe8; border-radius: 8px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 24px; flex-shrink: 0; position: relative;
+    }
+    .lock {
+      position: absolute; top: -4px; left: -4px;
+      background: #999; border-radius: 50%; width: 18px; height: 18px;
+      display: flex; align-items: center; justify-content: center; font-size: 10px;
+    }
+    .r-info h3 { font-size: 14px; font-weight: 600; color: #222; }
+    .r-info p  { font-size: 12px; color: #888; margin-top: 3px; }
+
+    /* ── 獲得済みカード ── */
+    .got-card {
+      margin: 14px; border: 2px solid #5a4035; border-radius: 14px;
+      padding: 16px; cursor: pointer; transition: .15s; position: relative; overflow: hidden;
+    }
+    .got-card:active { transform: scale(.98); background: #fdf8f6; }
+    .got-card::before { content:''; position:absolute; top:0; left:0; width:6px; height:100%; background:#5a4035; }
+    .gi { padding-left: 12px; }
+    .gi-lbl  { font-size: 10px; font-weight: 700; color: #e8b04b; margin-bottom: 4px; }
+    .gi-name { font-size: 16px; font-weight: 700; color: #222; margin-bottom: 6px; }
+    .gi-desc { font-size: 12px; color: #888; }
+    .gi-tap  {
+      margin-top: 12px; background: #5a4035; color: #fff;
+      border-radius: 20px; padding: 10px; font-size: 14px; font-weight: 600;
+      text-align: center;
+    }
+    .gi-cnt { position: absolute; top: 12px; right: 12px; background: #e8b04b; color: #fff; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 10px; }
+
+    .used-row { display: flex; align-items: center; padding: 14px 16px; gap: 12px; border-bottom: 1px solid #f0f0f0; }
+    .used-lbl { background: #eee; color: #aaa; font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 10px; white-space: nowrap; }
+    .used-info h4 { font-size: 13px; color: #999; text-decoration: line-through; }
+    .used-info p  { font-size: 11px; color: #bbb; margin-top: 2px; }
+
+    .empty { padding: 40px 20px; text-align: center; color: #aaa; }
+    .empty .e { font-size: 40px; margin-bottom: 12px; }
+
+    /* ── ガイド ── */
+    .guide { padding: 20px 14px 10px; }
+    .guide h2 { font-size: 15px; font-weight: 700; color: #222; margin-bottom: 10px; }
+    .guide li { font-size: 12px; color: #555; line-height: 1.7; padding-left: 1em; position: relative; list-style: none; }
+    .guide li::before { content: "・"; position: absolute; left: 0; }
+
+    /* ── 下部ボタン ── */
+    .bottom { background: #fff; border-top: 1px solid #e8e8e8; padding: 12px 20px 28px; }
+    .btn-share {
+      width: 100%; background: #fff; color: #3a2a20; border: 2px solid #3a2a20;
+      border-radius: 24px; padding: 13px; font-size: 14px; font-weight: 600;
+      cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px;
+    }
+
+    /* ── Toast ── */
+    .toast {
+      position: fixed; bottom: 100px; left: 50%; transform: translateX(-50%);
+      background: rgba(0,0,0,.78); color: #fff; padding: 10px 22px;
+      border-radius: 20px; font-size: 13px; opacity: 0; pointer-events: none;
+      transition: opacity .3s; white-space: nowrap; z-index: 100;
+    }
+    .toast.show { opacity: 1; }
+
+    /* ── モーダル共通 ── */
+    .overlay {
+      display: none; position: fixed; inset: 0;
+      background: rgba(0,0,0,.5); z-index: 200;
+      justify-content: center; align-items: flex-end;
+    }
+    .overlay.show { display: flex; }
+    .modal {
+      background: #fff; border-radius: 20px 20px 0 0;
+      padding: 24px 20px 36px; width: 100%; max-width: 390px;
+      animation: up .3s ease;
+    }
+    @keyframes up { from{transform:translateY(100%)} to{transform:translateY(0)} }
+    .modal h2 { font-size: 17px; font-weight: 700; margin-bottom: 8px; }
+    .modal p  { font-size: 13px; color: #666; line-height: 1.6; }
+    .mbtn {
+      width: 100%; border: none; border-radius: 12px; padding: 14px;
+      font-size: 15px; font-weight: 600; cursor: pointer; margin-top: 10px;
+    }
+    .mbtn.dark { background: #3a2a20; color: #fff; }
+    .mbtn.gray { background: #f0f0f0; color: #555; }
+
+    /* 特典使用モーダル内クーポン */
+    .coupon {
+      background: linear-gradient(135deg,#5a4035,#8a6050);
+      border-radius: 16px; padding: 24px; text-align: center; color: #fff; margin: 14px 0;
+    }
+    .coupon .icon  { font-size: 36px; margin-bottom: 8px; }
+    .coupon .title { font-size: 20px; font-weight: 700; margin-bottom: 4px; }
+    .coupon .sub   { font-size: 12px; opacity: .8; }
+    .coupon .code  { font-size: 11px; background: rgba(255,255,255,.2); border-radius: 8px; padding: 6px 12px; margin-top: 12px; display: inline-block; letter-spacing: 2px; }
+
+    /* カードQR */
+    .qr-wrap { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 8px 0 14px; }
+    .qr-url  { font-size: 11px; color: #aaa; word-break: break-all; text-align: center; }
+    .qr-note { background: #f5f0ee; border-radius: 10px; padding: 12px; font-size: 12px; color: #5a4035; line-height: 1.6; width: 100%; }
+  </style>
+</head>
+<body>
+
+<!-- ローディング画面 -->
+<div class="loading-overlay" id="loadingOverlay">
+  <div class="spinner"></div>
+  <p>スタンプを読み込み中...</p>
+</div>
+
+<div class="frame">
+  <div class="scroll">
+
+    <!-- カード -->
+    <div class="card">
+      <div class="c-logo"><div class="c-circle">Natuur</div></div>
+      <div class="c-name">Natuur</div>
+      <div class="c-sub">最後の利用から1年</div>
+      <div class="tok-row">
+        <span class="tok-badge">★特典</span>
+        <span class="tok-cnt" id="tokCnt">特典まで6個</span>
+      </div>
+      <div class="stamps" id="stamps"></div>
+      <div class="s-count" id="sCnt">現在のスタンプ: 0 / 6</div>
+    </div>
+
+    <!-- 達成済み -->
+    <div class="ach" onclick="toast('達成済みのカードはありません')">
+      <span>🗂 達成済み・有効期限切れのカードを見る</span><span>›</span>
+    </div>
+
+    <!-- タブ -->
+    <div class="tabs">
+      <div class="tab on" id="t0" onclick="tab(0)">未獲得の特典</div>
+      <div class="tab" id="t1" onclick="tab(1)">
+        獲得済みの特典<span class="badge" id="bdg" style="display:none"></span>
+      </div>
+    </div>
+
+    <!-- 未獲得 -->
+    <div class="pane on" id="p0">
+      <div class="r-item" id="rItem">
+        <div class="r-ico">🎁<div class="lock" id="lk">🔒</div></div>
+        <div class="r-info">
+          <h3>次回技術料金1000円OFF</h3>
+          <p id="rSt">スタンプがあと6個必要です</p>
+        </div>
+      </div>
+      <div class="guide">
+        <h2>利用ガイド</h2>
+        <ul>
+          <li>ご来店時にスタッフが提示するQRコードをスキャンするとスタンプが付与されます。</li>
+          <li>1日に複数回来店されてもスタンプは1回のみ付与されます。</li>
+          <li>不正利用が発覚した場合は、これまでに獲得したポイントなどがすべて無効になる場合があります。</li>
+        </ul>
+      </div>
+      <div style="height:20px"></div>
+    </div>
+
+    <!-- 獲得済み -->
+    <div class="pane" id="p1">
+      <div id="gotArea"></div>
+      <div id="usedArea"></div>
+    </div>
+
+  </div><!-- /scroll -->
+
+  <div class="bottom">
+    <button class="btn-share" onclick="openCardQr()">📲 このカードのQRコードを表示</button>
+  </div>
+</div>
+
+<!-- Toast -->
+<div class="toast" id="toastEl"></div>
+
+<!-- 特典獲得モーダル -->
+<div class="overlay" id="ovEarned">
+  <div class="modal">
+    <h2>🎉 特典が獲得できます！</h2>
+    <p>スタンプが6個たまりました！<br>「獲得済みの特典」タブから特典を使用できます。</p>
+    <button class="mbtn dark" onclick="hide('ovEarned');tab(1)">獲得済みの特典を見る</button>
+    <button class="mbtn gray" onclick="hide('ovEarned')">閉じる</button>
+  </div>
+</div>
+
+<!-- 特典使用確認モーダル -->
+<div class="overlay" id="ovUse">
+  <div class="modal">
+    <h2>🎁 特典を使用しますか？</h2>
+    <div class="coupon">
+      <div class="icon">✂️</div>
+      <div class="title">技術料金 1,000円 OFF</div>
+      <div class="sub">次回ご来店時に使用可能</div>
+      <div class="code">NATUUR-COUPON</div>
+    </div>
+    <p>スタッフにこの画面を見せて使用してください。<br>使用後は元に戻せません。</p>
+    <button class="mbtn dark" onclick="useReward()">✅ 使用する</button>
+    <button class="mbtn gray" onclick="hide('ovUse')">キャンセル</button>
+  </div>
+</div>
+
+<!-- カードQRモーダル -->
+<div class="overlay" id="ovCardQr" onclick="bgClose('ovCardQr',event)">
+  <div class="modal">
+    <h2>📲 お客様へのご案内</h2>
+    <p>下のQRコードをお客様のスマホで読み取っていただくと、このスタンプカードが開きます。</p>
+    <div class="qr-wrap">
+      <div id="cardQrBox"></div>
+      <div class="qr-url" id="cardQrUrl"></div>
+    </div>
+    <div class="qr-note">
+      💡 <strong>使い方：</strong><br>
+      ① お客様がこのQRを読み取りブックマーク保存<br>
+      ② ご来店時にスタッフのQRをスキャン<br>
+      ③ スタンプが自動で追加されます！<br><br>
+      📱 <strong>機種変更・別のスマホでも使えます</strong><br>
+      このQRを新しいスマホで読み取ると同じスタンプが引き継がれます。
+    </div>
+    <button class="mbtn dark" onclick="hide('ovCardQr')">閉じる</button>
+  </div>
+</div>
+
+<script>
+  // ========== 設定 ==========
+  var OWNER_PIN = '1234';   // natuur_staff_qr.html と必ず同じ値にすること
+  var MAX     = 6;
+  var WIN_MIN = 5;
+  // Firebase Realtime Database の REST エンドポイント（SDKは使わない）
+// ==========================
+
+  // ── カードID管理 ──
+  function getOrCreateCardId() {
+    var p = new URLSearchParams(location.search);
+    var c = p.get('card');
+    if (c && /^[a-zA-Z0-9_-]+$/.test(c)) {
+      localStorage.setItem('n_card_id', c);
+      return c;
+    }
+    var existing = localStorage.getItem('n_card_id');
+    if (existing) return existing;
+    var id = 'c' + Date.now().toString(36) + Math.random().toString(36).substr(2, 9);
+    localStorage.setItem('n_card_id', id);
+    return id;
+  }
+
+  var cardId     = getOrCreateCardId();
+  var stamps     = 0, pending = 0, used = 0;
+  var cardQrDone = false;
+
+  // ── URLパラメータ取得 ──
+  var urlP         = new URLSearchParams(location.search);
+  var pendingToken = urlP.get('t');
+  if (urlP.get('t') || urlP.get('card')) {
+    history.replaceState({}, '', location.pathname);
+  }
+
+  // ── Firebase REST API ヘルパー ──
+  function dbGet(cardId) {
+    var url = 'https://natuur-37461-default-rtdb.firebaseio.com' + '/cards/' + cardId + '.json';
+    console.log('[Natuur] GET', url);
+    return fetch(url)
+      .then(function (r) {
+        console.log('[Natuur] GET response status:', r.status);
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (data) {
+        console.log('[Natuur] GET data:', JSON.stringify(data));
+        return data || {};
+      });
+  }
+
+  function dbPatch(cardId, data) {
+    var url = 'https://natuur-37461-default-rtdb.firebaseio.com' + '/cards/' + cardId + '.json';
+    console.log('[Natuur] PATCH', url, JSON.stringify(data));
+    return fetch(url, {
+      method:  'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify(data)
+    }).then(function (r) {
+      console.log('[Natuur] PATCH response status:', r.status);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    });
+  }
+
+  // ── Firebase 疎通確認（init前に実行）──
+  function checkFirebase() {
+    var testUrl = 'https://natuur-37461-default-rtdb.firebaseio.com' + '/.json';
+    console.log('[Natuur] 疎通確認:', testUrl);
+    return fetch(testUrl)
+      .then(function (r) {
+        console.log('[Natuur] 疎通確認 status:', r.status);
+        if (r.status === 401 || r.status === 403) {
+          throw new Error('PERMISSION_DENIED: Firebaseのルールを確認してください (.read: true が必要)');
+        }
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return true;
+      });
+  }
+
+  // ── トークン検証 ──
+  function hash(s) {
+    var h = 0;
+    for (var i = 0; i < s.length; i++) h = Math.imul(31, h) + s.charCodeAt(i) | 0;
+    return Math.abs(h).toString(36).toUpperCase().padStart(8, '0');
+  }
+  function bucket()    { return Math.floor(Date.now() / (WIN_MIN * 60000)); }
+  function mkToken(b)  { return hash(OWNER_PIN + ':stamp:' + b); }
+  function validToken(t) {
+    var b = bucket();
+    return mkToken(b) === t || mkToken(b - 1) === t;
+  }
+
+  // ── ローディング非表示 ──
+  function hideLoading() {
+    var el = document.getElementById('loadingOverlay');
+    if (!el) return;
+    el.classList.add('hidden');
+    setTimeout(function () { el.style.display = 'none'; }, 450);
+  }
+
+  // ── スタンプ描画 ──
+  function render(newIdx) {
+    var g = document.getElementById('stamps');
+    g.innerHTML = '';
+    for (var i = 0; i < MAX; i++) {
+      var d   = document.createElement('div');
+      var cls = 'stamp';
+      if (i < stamps)    cls += ' on';
+      if (i === MAX - 1) cls += ' star';
+      if (i === newIdx)  cls += ' new';
+      d.className = cls;
+      g.appendChild(d);
+    }
+    var rem = MAX - stamps;
+    document.getElementById('sCnt').textContent    = '現在のスタンプ: ' + stamps + ' / ' + MAX;
+    document.getElementById('tokCnt').textContent  = stamps >= MAX ? '特典が獲得できます！' : '特典まで' + rem + '個';
+
+    var st = document.getElementById('rSt');
+    var lk = document.getElementById('lk');
+    var ri = document.getElementById('rItem');
+    if (stamps >= MAX) {
+      st.textContent = 'スタンプが6個たまりました！';
+      lk.style.display = 'none';
+      ri.classList.add('open');
+    } else {
+      st.textContent = 'スタンプがあと' + rem + '個必要です';
+      lk.style.display = 'flex';
+      ri.classList.remove('open');
+    }
+
+    var bdg = document.getElementById('bdg');
+    bdg.style.display = pending > 0 ? 'inline-block' : 'none';
+    bdg.textContent   = pending;
+
+    var ga = document.getElementById('gotArea');
+    var ua = document.getElementById('usedArea');
+    if (pending > 0) {
+      ga.innerHTML = '<div class="got-card" onclick="show(\'ovUse\')">'
+        + '<div class="gi">'
+        + '<div class="gi-lbl">★ 使用可能な特典</div>'
+        + '<div class="gi-name">技術料金 1,000円 OFF</div>'
+        + '<div class="gi-desc">次回ご来店時にお使いいただけます</div>'
+        + '<div class="gi-tap">🎁 タップして使用する</div>'
+        + '</div>'
+        + (pending > 1 ? '<div class="gi-cnt">×' + pending + '</div>' : '')
+        + '</div>';
+    } else {
+      ga.innerHTML = used === 0
+        ? '<div class="empty"><div class="e">🎁</div><p>獲得済みの特典はまだありません</p></div>'
+        : '';
+    }
+    ua.innerHTML = used > 0
+      ? Array.from({ length: used }, function () {
+          return '<div class="used-row"><span class="used-lbl">使用済み</span>'
+            + '<div class="used-info"><h4>技術料金 1,000円 OFF</h4>'
+            + '<p>使用済みの特典</p></div></div>';
+        }).join('')
+      : '';
+  }
+
+  // ── スタンプ追加 ──
+  function addStamp(fromQr, token) {
+    if (stamps >= MAX) { toast('スタンプはすでに6個たまっています'); return; }
+
+    var idx        = stamps;
+    var newStamps  = stamps + 1;
+    var newPending = pending;
+    if (newStamps >= MAX) newPending++;
+
+    var update = { stamps: newStamps, pending: newPending, used: used };
+    if (token) update.lastToken = token;
+
+    dbPatch(cardId, update)
+      .then(function () {
+        stamps  = newStamps;
+        pending = newPending;
+        render(idx);
+        if (newStamps >= MAX) {
+          setTimeout(function () { show('ovEarned'); }, 300);
+        } else {
+          toast(fromQr
+            ? '✅ スタンプをスキャンしました！ (' + newStamps + '/' + MAX + ')'
+            : '✅ スタンプを追加しました！');
+        }
+      })
+      .catch(function (err) {
+        console.error('[Natuur] addStamp error:', err);
+        toast('❌ 通信エラーが発生しました。再度お試しください。');
+      });
+  }
+
+  // ── 特典使用 ──
+  function useReward() {
+    hide('ovUse');
+    var update = { stamps: 0, pending: Math.max(0, pending - 1), used: used + 1 };
+    dbPatch(cardId, update)
+      .then(function () {
+        stamps  = 0;
+        pending = update.pending;
+        used    = update.used;
+        render(-1);
+        toast('🎉 特典を使用しました！');
+      })
+      .catch(function () { toast('❌ 通信エラーが発生しました。'); });
+  }
+
+  // ── 初期化：ページ読み込み時に Firebase からデータ取得 ──
+  function init() {
+    console.log('[Natuur] 起動 cardId=' + cardId);
+    console.log('[Natuur] DB_URL=https://natuur-37461-default-rtdb.firebaseio.com');
+    console.log('[Natuur] pendingToken=' + pendingToken);
+
+    // まず疎通確認してから本データ取得
+    checkFirebase()
+      .then(function () {
+        return dbGet(cardId);
+      })
+      .then(function (data) {
+        stamps  = data.stamps  || 0;
+        pending = data.pending || 0;
+        used    = data.used    || 0;
+        render(-1);
+        hideLoading();
+
+        if (pendingToken) {
+          var tok  = pendingToken;
+          pendingToken = null;
+          console.log('[Natuur] QRトークン処理:', tok, '| valid:', validToken(tok));
+          if (!validToken(tok)) {
+            setTimeout(function () { toast('❌ QRコードが無効または期限切れです'); }, 400);
+          } else if (data.lastToken === tok) {
+            setTimeout(function () { toast('⚠️ このQRコードは既に使用されています'); }, 400);
+          } else {
+            setTimeout(function () { addStamp(true, tok); }, 400);
+          }
+        }
+      })
+      .catch(function (err) {
+        console.error('[Natuur] init error:', err.message);
+        hideLoading();
+
+        // エラー種別ごとに案内を出し分ける
+        if (err.message.indexOf('Failed to fetch') !== -1) {
+          console.error('[Natuur] → FirebaseのURLに到達できません。');
+          console.error('[Natuur] → 確認1: Firebase Consoleで Realtime Database が「作成済み」か確認');
+          console.error('[Natuur] → 確認2: ブラウザで直接 ' + 'https://natuur-37461-default-rtdb.firebaseio.com' + '/.json を開いてみてください');
+          toast('❌ Firebaseに接続できません。コンソールの[Natuur]ログを確認してください');
+        } else if (err.message.indexOf('PERMISSION_DENIED') !== -1) {
+          console.error('[Natuur] → Firebaseのルールでアクセスが拒否されています');
+          console.error('[Natuur] → Firebase Console → Realtime Database → ルール を確認してください');
+          toast('❌ Firebaseのルールエラー。コンソールを確認してください');
+        } else {
+          toast('❌ 読み込みエラー: ' + err.message);
+        }
+        render(-1);
+      });
+  }
+
+  // ── カードQR ──
+  function openCardQr() {
+    show('ovCardQr');
+    if (cardQrDone) return;
+    cardQrDone = true;
+    var shareUrl = location.href.split('?')[0] + '?card=' + cardId;
+    document.getElementById('cardQrUrl').textContent = shareUrl;
+    new QRCode(document.getElementById('cardQrBox'), {
+      text: shareUrl, width: 200, height: 200,
+      colorDark: '#3a2a20', colorLight: '#ffffff',
+      correctLevel: QRCode.CorrectLevel.M
+    });
+  }
+
+  // ── タブ ──
+  function tab(n) {
+    [0, 1].forEach(function (i) {
+      document.getElementById('t' + i).className = 'tab' + (i === n ? ' on' : '');
+      document.getElementById('p' + i).className = 'pane' + (i === n ? ' on' : '');
+    });
+  }
+
+  // ── モーダル ──
+  function show(id) { document.getElementById(id).classList.add('show'); }
+  function hide(id) { document.getElementById(id).classList.remove('show'); }
+  function bgClose(id, e) { if (e.target === document.getElementById(id)) hide(id); }
+
+  // ── Toast ──
+  function toast(msg) {
+    var el = document.getElementById('toastEl');
+    el.textContent = msg;
+    el.classList.add('show');
+    setTimeout(function () { el.classList.remove('show'); }, 2800);
+  }
+
+  // ── 起動 ──
+  document.addEventListener('DOMContentLoaded', init);
+</script>
+</body>
+</html>

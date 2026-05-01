@@ -1,0 +1,605 @@
+<html lang="ja"><head>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html-to-image/1.11.13/html-to-image.min.js" integrity="sha512-iZ2ORl595Wx6miw+GuadDet4WQbdSWS3JLMoNfY8cRGoEFy6oT3G9IbcrBeL6AfkgpA51ETt/faX6yLV+/gFJg==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script>
+      (function() {
+        const originalConsole = window.console;
+        window.console = {
+          log: (...args) => {
+            originalConsole.log(...args);
+            window.parent.postMessage({ type: 'console', message: args.join(' ') }, '*');
+          },
+          error: (...args) => {
+            originalConsole.error(...args);
+            window.parent.postMessage({ type: 'console', message: 'Error: ' + args.join(' ') }, '*');
+          },
+          warn: (...args) => {
+            originalConsole.warn(...args);
+            window.parent.postMessage({ type: 'console', message: 'Warning: ' + args.join(' ') }, '*');
+          }
+        };
+
+        let requestId = 0;
+        let callbacksMap = new Map();
+        let streamControllers = new Map();
+        
+        window.claude = {
+          complete: (prompt) => {
+            return new Promise((resolve, reject) => {
+              const id = requestId++;
+              callbacksMap.set(id, { resolve, reject });
+              window.parent.postMessage({ type: 'claudeComplete', id, prompt }, '*');
+            });
+          }
+        };
+
+        window.storage = {
+          get: (key, shared = false) => {
+            return new Promise((resolve, reject) => {
+              const id = requestId++;
+              callbacksMap.set(id, { resolve, reject });
+              window.parent.postMessage({ type: 'storageGet', id, key, shared }, '*');
+            });
+          },
+          set: (key, value, shared = false) => {
+            return new Promise((resolve, reject) => {
+              const id = requestId++;
+              callbacksMap.set(id, { resolve, reject });
+              window.parent.postMessage({ type: 'storageSet', id, key, value, shared }, '*');
+            });
+          },
+          delete: (key, shared = false) => {
+            return new Promise((resolve, reject) => {
+              const id = requestId++;
+              callbacksMap.set(id, { resolve, reject });
+              window.parent.postMessage({ type: 'storageDelete', id, key, shared }, '*');
+            });
+          },
+          list: (prefix, shared = false) => {
+            return new Promise((resolve, reject) => {
+              const id = requestId++;
+              callbacksMap.set(id, { resolve, reject });
+              window.parent.postMessage({ type: 'storageList', id, prefix, shared }, '*');
+            });
+          }
+        };
+
+        let pendingBlobs = new Map();
+        URL.createObjectURL = (blob) => {
+          // Store the blob and create an ID and URL for it
+          const blobId = `blob-${Date.now()}-${Math.random()}`;
+          pendingBlobs.set(blobId, blob);
+          return `blob-request://${blobId}`;
+        };
+
+        URL.revokeObjectURL = (url) => {
+          // Remove the blob from our store
+          const blobId = url.replace("blob-request://", "");
+          pendingBlobs.delete(blobId);
+        };
+
+        const getBlobFromURL = (url) => {
+          const blobId = url.replace("blob-request://", "");
+          return pendingBlobs.get(blobId);
+        };
+
+        // Override global fetch with streaming support
+        window.fetch = (url, init = {}) => {
+          return new Promise((resolve, reject) => {
+            const id = requestId++;
+            const channelId = `fetch-${id}-${Date.now()}`;
+            
+            callbacksMap.set(id, { 
+              resolve: (response) => {
+                // Create a ReadableStream for the response body
+                const stream = new ReadableStream({
+                  start(controller) {
+                    streamControllers.set(channelId, controller);
+                  },
+                  cancel() {
+                    streamControllers.delete(channelId);
+                  }
+                });
+                
+                // Create and return the Response with the stream
+                resolve(new Response(stream, {
+                  status: response.status,
+                  statusText: response.statusText,
+                  headers: response.headers
+                }));
+              },
+              reject,
+              channelId
+            });
+            
+            window.parent.postMessage({
+              type: 'proxyFetch',
+              id,
+              url,
+              init,
+              channelId
+            }, '*');
+          });
+        };
+
+        window.addEventListener('message', async (event) => {
+          if (event.data.type === 'takeScreenshot') {
+            const rootElement = document.getElementById('artifacts-component-root-html');
+            if (!rootElement) {
+              window.parent.postMessage({
+                type: 'screenshotError',
+                error: new Error('Root element not found'),
+              }, '*');
+            }
+            const screenshot = await htmlToImage.toPng(rootElement, {
+              imagePlaceholder:
+                "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAA1JREFUGFdjePDgwX8ACOQDoNsk0PMAAAAASUVORK5CYII=",
+            });
+            window.parent.postMessage({
+              type: 'screenshotData',
+              data: screenshot,
+            }, '*');
+          } else if (event.data.type === 'claudeComplete') {
+            const callback = callbacksMap.get(event.data.id);
+            if (event.data.error) {
+              callback.reject(new Error(event.data.error));
+            } else {
+              callback.resolve(event.data.completion);
+            }
+            callbacksMap.delete(event.data.id);
+          } else if (event.data.type === 'proxyFetchResponse') {
+            const callback = callbacksMap.get(event.data.id);
+            if (event.data.error) {
+              callback.reject(new Error(event.data.error));
+              callbacksMap.delete(event.data.id);
+            } else {
+              // Initial response with headers, status, etc.
+              callback.resolve({
+                status: event.data.status,
+                statusText: event.data.statusText,
+                headers: event.data.headers
+              });
+              // Don't delete the callback yet if streaming
+              if (!event.data.body) {
+                callbacksMap.delete(event.data.id);
+              }
+            }
+          } else if (event.data.type === 'proxyFetchStream') {
+            // Handle streaming data chunks
+            const controller = streamControllers.get(event.data.channelId);
+            if (controller) {
+              if (event.data.error) {
+                controller.error(new Error(event.data.error));
+                streamControllers.delete(event.data.channelId);
+              } else if (event.data.done) {
+                controller.close();
+                streamControllers.delete(event.data.channelId);
+                // Clean up the callback
+                const callback = Array.from(callbacksMap.entries()).find(
+                  ([_, value]) => value.channelId === event.data.channelId
+                );
+                if (callback) {
+                  callbacksMap.delete(callback[0]);
+                }
+              } else if (event.data.chunk) {
+                controller.enqueue(new Uint8Array(event.data.chunk));
+              }
+            }
+          } else if (event.data.type === 'storageGet') {
+            const callback = callbacksMap.get(event.data.id);
+            if (event.data.error) {
+              callback.reject(new Error(event.data.error));
+            } else {
+              callback.resolve(event.data.result);
+            }
+            callbacksMap.delete(event.data.id);
+          } else if (event.data.type === 'storageSet') {
+            const callback = callbacksMap.get(event.data.id);
+            if (event.data.error) {
+              callback.reject(new Error(event.data.error));
+            } else {
+              callback.resolve(event.data.result);
+            }
+            callbacksMap.delete(event.data.id);
+          } else if (event.data.type === 'storageDelete') {
+            const callback = callbacksMap.get(event.data.id);
+            if (event.data.error) {
+              callback.reject(new Error(event.data.error));
+            } else {
+              callback.resolve(event.data.result);
+            }
+            callbacksMap.delete(event.data.id);
+          } else if (event.data.type === 'storageList') {
+            const callback = callbacksMap.get(event.data.id);
+            if (event.data.error) {
+              callback.reject(new Error(event.data.error));
+            } else {
+              callback.resolve(event.data.result);
+            }
+            callbacksMap.delete(event.data.id);
+          }
+        });
+
+        window.addEventListener('click', (event) => {
+          const isEl = event.target instanceof HTMLElement;
+          if (!isEl) return;
+    
+          // find ancestor links
+          const linkEl = event.target.closest("a");
+          if (!linkEl || !linkEl.href) return;
+    
+          event.preventDefault();
+          event.stopImmediatePropagation();
+    
+          if (linkEl.href.startsWith("blob-request:")) {
+            const blob = getBlobFromURL(linkEl.href);
+            if (!blob) return;
+            void blob.arrayBuffer().then((data) => {
+              window.parent.postMessage({
+                type: "downloadFile",
+                filename: linkEl.download,
+                data,
+                mimeType: blob.type || "application/octet-stream",
+              });
+            });
+          } else if (linkEl.href.startsWith("data:")) {
+            const [header, base64Data] = linkEl.href.split(",");
+            const mimeMatch = header.match(/data:([^;]+)/);
+            const mimeType = mimeMatch ? mimeMatch[1] : "application/octet-stream";
+            const binaryString = atob(base64Data);
+            const data = Uint8Array.from(binaryString, (c) =>
+              c.charCodeAt(0),
+            ).buffer;
+            window.parent.postMessage({
+              type: "downloadFile",
+              filename: linkEl.download,
+              data,
+              mimeType,
+            });
+          } else {
+            let linkUrl;
+            try {
+              linkUrl = new URL(linkEl.href);
+            } catch (error) {
+              return;
+            }
+    
+            if (linkUrl.hostname === window.location.hostname) return;
+      
+            window.parent.postMessage({
+              type: 'openExternal',
+              href: linkEl.href,
+            }, '*');
+          }
+      });
+
+        const originalOpen = window.open;
+        window.open = function (url) {
+          window.parent.postMessage({
+            type: "openExternal",
+            href: url,
+          }, "*");
+        };
+
+        window.addEventListener('error', (event) => {
+          window.parent.postMessage({ type: 'console', message: 'Uncaught Error: ' + event.message }, '*');
+        });
+      })();
+    </script>
+  
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Natuur STAMP CARD</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: 'Helvetica Neue', Arial, sans-serif;
+      background: linear-gradient(135deg, #2d5a27 0%, #4a8c3f 50%, #3d7a33 100%);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .card {
+      background: #fff;
+      border-radius: 24px;
+      padding: 32px 28px;
+      max-width: 360px;
+      width: 100%;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+      text-align: center;
+    }
+
+    .brand-logo {
+      width: 56px;
+      height: 56px;
+      background: #2d5a27;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin: 0 auto 10px;
+      font-size: 24px;
+      font-weight: 900;
+      color: #fff;
+      letter-spacing: -1px;
+    }
+
+    .brand-name {
+      font-size: 22px;
+      font-weight: 800;
+      color: #2d5a27;
+      letter-spacing: 3px;
+      text-transform: uppercase;
+      margin-bottom: 4px;
+    }
+
+    .card-title {
+      font-size: 11px;
+      font-weight: 600;
+      color: #888;
+      letter-spacing: 4px;
+      text-transform: uppercase;
+      margin-bottom: 24px;
+    }
+
+    .divider {
+      width: 40px;
+      height: 2px;
+      background: #2d5a27;
+      margin: 0 auto 24px;
+      border-radius: 2px;
+    }
+
+    .scan-label {
+      font-size: 13px;
+      color: #555;
+      margin-bottom: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+
+    .scan-label span.icon {
+      font-size: 18px;
+    }
+
+    .qr-wrapper {
+      background: #f8f8f8;
+      border-radius: 16px;
+      padding: 20px;
+      margin-bottom: 20px;
+      border: 2px solid #e8e8e8;
+      position: relative;
+    }
+
+    #qrcode {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 180px;
+    }
+
+    #qrcode canvas, #qrcode img {
+      border-radius: 8px;
+    }
+
+    .loading-text {
+      color: #aaa;
+      font-size: 13px;
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+    }
+
+    .timer-section {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .timer-label {
+      font-size: 12px;
+      color: #888;
+      font-weight: 500;
+    }
+
+    .timer-value {
+      font-size: 20px;
+      font-weight: 800;
+      color: #2d5a27;
+      font-variant-numeric: tabular-nums;
+      min-width: 48px;
+    }
+
+    .timer-value.warning {
+      color: #e05a00;
+    }
+
+    .info-box {
+      background: #f0f7ee;
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 20px;
+    }
+
+    .info-box p {
+      font-size: 12px;
+      color: #4a8c3f;
+      line-height: 1.6;
+      margin: 0;
+    }
+
+    .download-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      background: #2d5a27;
+      color: #fff;
+      border: none;
+      border-radius: 12px;
+      padding: 12px 24px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.2s, transform 0.1s;
+      width: 100%;
+      text-decoration: none;
+    }
+
+    .download-btn:hover {
+      background: #3d7a33;
+    }
+
+    .download-btn:active {
+      transform: scale(0.98);
+    }
+
+    .refresh-indicator {
+      font-size: 11px;
+      color: #aaa;
+      margin-top: 12px;
+    }
+  </style>
+</head>
+<body id="artifacts-component-root-html">
+  <div class="card">
+    <div class="brand-logo">N</div>
+    <div class="brand-name">Natuur</div>
+    <div class="card-title">STAMP CARD</div>
+    <div class="divider"></div>
+
+    <div class="scan-label">
+      <span class="icon">📱</span>
+      <span>こちらをスキャンしてください</span>
+    </div>
+
+    <div class="qr-wrapper">
+      <div id="qrcode" title="https://earnest-pony-475e55.netlify.app?t=00W78SX3"><canvas width="200" height="200" style="display: none;"></canvas><img src="data:image/png;base64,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" style="display: block;"></div>
+    </div>
+
+    <div class="timer-section">
+      <span class="timer-label">有効期限</span>
+      <span class="timer-value" id="timer">1:03</span>
+    </div>
+
+    <div class="info-box">
+      <p>スマホのカメラで読み取るとスタンプが追加されます</p>
+      <p>QRコードは5分ごとに自動更新されます</p>
+    </div>
+
+    <button class="download-btn" onclick="downloadHTML()">
+      ⬇️ このページをHTMLで保存
+    </button>
+    <div class="refresh-indicator" id="refresh-indicator"></div>
+  </div>
+
+  <script>
+    // ========== 設定 ==========
+    const BASE_URL  = 'https://earnest-pony-475e55.netlify.app';
+    const OWNER_PIN = '1234';   // index.html の OWNER_PIN と必ず同じ値にすること
+    const WIN_MIN   = 5;
+    // ==========================
+
+    let qrInstance = null;
+    let countdownInterval = null;
+    let totalSeconds = 300; // 5分
+
+    // index.html と同じハッシュ関数・トークン生成
+    function hash(s) {
+      let h = 0;
+      for (let i = 0; i < s.length; i++) h = Math.imul(31, h) + s.charCodeAt(i) | 0;
+      return Math.abs(h).toString(36).toUpperCase().padStart(8, '0');
+    }
+    function bucket() { return Math.floor(Date.now() / (WIN_MIN * 60000)); }
+    function generateToken() { return hash(OWNER_PIN + ':stamp:' + bucket()); }
+
+    function buildQRContent() {
+      // パラメータ名を ?t= に統一（index.html が読む値）
+      return BASE_URL + '?t=' + generateToken();
+    }
+
+    function renderQR() {
+      const container = document.getElementById('qrcode');
+      container.innerHTML = '';
+
+      const content = buildQRContent();
+
+      qrInstance = new QRCode(container, {
+        text: content,
+        width: 200,
+        height: 200,
+        colorDark: '#2d5a27',
+        colorLight: '#f8f8f8',
+        correctLevel: QRCode.CorrectLevel.M
+      });
+    }
+
+    function startCountdown() {
+      // 残り秒数を現在の5分枠に合わせる
+      const now = Math.floor(Date.now() / 1000);
+      totalSeconds = 300 - (now % 300);
+
+      clearInterval(countdownInterval);
+      updateTimerDisplay(totalSeconds);
+
+      countdownInterval = setInterval(() => {
+        totalSeconds--;
+        updateTimerDisplay(totalSeconds);
+
+        if (totalSeconds <= 0) {
+          // 更新
+          clearInterval(countdownInterval);
+          renderQR();
+          startCountdown();
+
+          const indicator = document.getElementById('refresh-indicator');
+          indicator.textContent = '✅ QRコードを更新しました';
+          setTimeout(() => { indicator.textContent = ''; }, 3000);
+        }
+      }, 1000);
+    }
+
+    function updateTimerDisplay(secs) {
+      const mins = Math.floor(secs / 60);
+      const s = secs % 60;
+      const el = document.getElementById('timer');
+      el.textContent = mins + ':' + String(s).padStart(2, '0');
+      el.classList.toggle('warning', secs <= 30);
+    }
+
+    // ---- HTMLとしてダウンロード ----
+    function downloadHTML() {
+      const html = document.documentElement.outerHTML;
+      const blob = new Blob([html], { type: 'text/html; charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'natuur_staff_qr.html';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
+
+    // ---- 初期化 ----
+    window.addEventListener('load', () => {
+      renderQR();
+      startCountdown();
+    });
+  </script>
+
+
+</body></html>
